@@ -217,12 +217,15 @@ your value goes in your overlay.
 4. Push the branch to your fork and open a pull request against `main`.
 
 **Trying the change in your own build before it is merged.** Point your overlay at your work instead of at an
-upstream commit. In `overlay/CORE`:
+upstream commit. In `overlay/CORE`, `CORE_DIR` is your clone of the core (or of your fork) and `CORE_REF` your
+branch, or one of its commits:
 
 ```
-CORE_DIR=../tunnel-control-core      # your clone of the core, or of your fork
-CORE_REF=my-new-check                # your branch, or one of its commits
+CORE_DIR=../tunnel-control-core
+CORE_REF=my-new-check
 ```
+
+Put nothing else on those lines, comments included: the build script takes everything after the `=` as the value.
 
 Commit on the branch first: the build script exports the commit that `CORE_REF` names, so edits you have not
 committed are not in the build. Run `overlay/build.sh` and use the result. This is a temporary pin: do not publish

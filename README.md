@@ -100,6 +100,6 @@ Discussions helps as well.
 ## Licence
 
 MIT: see [LICENSE](LICENSE). Third-party licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-&copy; Tunnel Control contributors. Maintained by One Development.
+&copy; One Development and Tunnel Control contributors. Maintained by One Development.
 Tunnel Control is not affiliated with, endorsed by or sponsored by Microsoft, Roblox, the Rojo project or the
 OpenSSH project; those names are used only to describe what it works with, and belong to their owners.

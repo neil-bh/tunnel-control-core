@@ -12,6 +12,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions follow `VERSIO
   `USAGE.md` (with screenshots), `HOW-IT-WORKS.md`, `LIMITS.md` and `BRANDING.md`.
 - `docs/BRANDING.md` corrects the old README: a build with a changed update prefix or `VERSION` needs
   `releases/latest.json` removed or replaced first, or the test `TestCommittedManifest` stops it.
+- `docs/OVERLAY.md`: the trial-pin example had comments on its `overlay/CORE` lines, which the guide's build script
+  read as part of the values.
+- The copyright line in `LICENSE` names One Development as well as the contributors.
 
 ## [0.1.0] - 2026-12-23
 
