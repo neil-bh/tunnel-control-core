@@ -29,6 +29,9 @@ func (m *Monitor) pollOnce() {
 	m.mu.Lock()
 	var jobs []probeJob
 	for _, t := range m.tunnels {
+		if t.state != "up" {
+			continue // the app's own port answers before ssh has logged in, which says nothing about the forward
+		}
 		for _, f := range t.fwds {
 			if f != nil && f.px != nil {
 				jobs = append(jobs, probeJob{t: t, f: f, port: f.cfg.Port, expect: f.cfg.Expect})
@@ -189,8 +192,10 @@ func (m *Monitor) TestTunnel(id string) (TestResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	start := time.Now()
-	out, err := exec.CommandContext(ctx, sshExe, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-		"-o", "ClearAllForwardings=yes", host, "true").CombinedOutput()
+	cmd := exec.CommandContext(ctx, sshExe, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+		"-o", "ClearAllForwardings=yes", host, "true")
+	hideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	res.SSHMs = time.Since(start).Milliseconds()
 	if err != nil {
 		res.SSHErr = lastLine(string(out))

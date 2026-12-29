@@ -74,7 +74,11 @@ type tunnelRT struct {
 	state      string // stopped | stopping | starting | up | down
 	cmd        *exec.Cmd
 	done       chan exitInfo
+	ready      <-chan struct{} // closed once ssh has logged in and opened its forwards
 	startedAt  time.Time
+	upAt       time.Time // when this ssh was seen ready; zero until then
+	endpoint   string    // the server behind cfg.Host, see hostInfo
+	hostDown   bool      // the last try could not reach the server
 	nextRetry  time.Time
 	failures   int
 	starts     int
@@ -104,10 +108,13 @@ type Monitor struct {
 	started      time.Time
 	tunnelsPath  string
 	settingsPath string
+	home         string // the user's folder, where ssh looks for .ssh/config
 
 	mu       sync.Mutex
 	settings Settings
 	tunnels  []*tunnelRT
+	hosts    map[string]cachedHost // by host alias
+	down     map[string]*downHost  // servers that cannot be reached, by endpoint
 	paused   bool
 	polling  bool
 	nextPoll time.Time
@@ -124,7 +131,10 @@ func NewMonitor(opt Options, cancel context.CancelFunc) *Monitor {
 		settingsPath: filepath.Join(opt.StateDir, "settings.json"),
 		nextPoll:     time.Now(),
 		settings:     defaultSettings(),
+		hosts:        map[string]cachedHost{},
+		down:         map[string]*downHost{},
 	}
+	m.home, _ = os.UserHomeDir()
 	if s, err := loadSettings(m.settingsPath); err != nil {
 		m.addEventLocked("alert", "settings not loaded, using defaults: "+err.Error())
 	} else {
@@ -209,17 +219,30 @@ func (m *Monitor) tick() {
 			case ex := <-t.done:
 				m.onExitLocked(t, ex)
 			default:
-				if t.state == "starting" && now.Sub(t.startedAt) >= 3*time.Second {
-					t.state = "up"
-					m.addEventLocked("good", t.cfg.Name+": tunnel up")
+				if t.state == "starting" {
+					m.checkReadyLocked(t)
 				}
 			}
 		}
-		if t.wanted && t.cmd == nil && !now.Before(t.nextRetry) {
+		if t.wanted && t.cmd == nil && !now.Before(t.nextRetry) && !m.waitsForHostLocked(t) {
 			m.startLocked(t)
 		}
 		rateLocked(t)
 	}
+}
+
+// checkReadyLocked marks a tunnel up once ssh has logged in and opened its forwards.
+func (m *Monitor) checkReadyLocked(t *tunnelRT) {
+	select {
+	case <-t.ready:
+	default:
+		return
+	}
+	t.state = "up"
+	t.upAt = time.Now()
+	m.nextPoll = t.upAt // check its forwards now
+	m.addEventLocked("good", t.cfg.Name+": tunnel up")
+	m.hostReachedLocked(t)
 }
 
 func rateLocked(t *tunnelRT) {
@@ -241,8 +264,11 @@ func rateLocked(t *tunnelRT) {
 func (m *Monitor) startLocked(t *tunnelRT) {
 	t.starts++
 	t.fwds = make([]*fwdRT, len(t.cfg.Forwards))
+	t.hostDown = false
+	info := m.hostInfoLocked(t.cfg.Host)
+	t.endpoint = info.endpoint
 
-	if conflict := m.configConflictLocked(t); conflict != "" {
+	if conflict := configConflict(t, info.localForwards); conflict != "" {
 		m.failStartLocked(t, conflict)
 		return
 	}
@@ -273,10 +299,15 @@ func (m *Monitor) startLocked(t *tunnelRT) {
 	}
 	args := []string{"-N", "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
 		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"}
+	if !info.connectTimeout {
+		args = append(args, "-o", "ConnectTimeout=30") // a server that accepts but never answers must not hang the tunnel
+	}
+	last := 0 // ssh opens its forwards in this order, so the last one open means all are
 	for _, f := range t.fwds {
 		if f == nil {
 			continue
 		}
+		last = f.internal
 		args = append(args, "-L", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", f.internal, f.cfg.RemotePort))
 	}
 	args = append(args, t.cfg.Host)
@@ -297,8 +328,10 @@ func (m *Monitor) startLocked(t *tunnelRT) {
 		return
 	}
 	done := make(chan exitInfo, 1)
+	alive, exited := context.WithCancel(context.Background())
 	go func() {
 		_ = cmd.Wait()
+		exited()
 		errf.Close()
 		code := -1
 		if cmd.ProcessState != nil {
@@ -308,7 +341,9 @@ func (m *Monitor) startLocked(t *tunnelRT) {
 	}()
 	t.cmd = cmd
 	t.done = done
+	t.ready = watchReady(alive, last)
 	t.startedAt = time.Now()
+	t.upAt = time.Time{}
 	t.state = "starting"
 	m.addEventLocked("info", fmt.Sprintf("%s: connecting to %s (%d forward(s), attempt %d)", t.cfg.Name, t.cfg.Host, enabled, t.starts))
 }
@@ -321,10 +356,9 @@ func (m *Monitor) failStartLocked(t *tunnelRT, msg string) {
 	setBackoffLocked(t)
 }
 
-// configConflictLocked reports a LocalForward in the ssh config that would take one of our ports.
+// configConflict reports a LocalForward in the ssh config that would take one of our ports.
 // ssh applies config forwards to every connection, so they would make ExitOnForwardFailure kill us.
-func (m *Monitor) configConflictLocked(t *tunnelRT) string {
-	ports := configLocalForwards(m.opt.SSHExe, t.cfg.Host)
+func configConflict(t *tunnelRT, ports []int) string {
 	for _, f := range t.cfg.Forwards {
 		if f.Disabled {
 			continue
@@ -339,7 +373,10 @@ func (m *Monitor) configConflictLocked(t *tunnelRT) string {
 }
 
 func (m *Monitor) onExitLocked(t *tunnelRT, ex exitInfo) {
-	upFor := time.Since(t.startedAt)
+	ranFor, upFor := time.Since(t.startedAt), time.Duration(0)
+	if !t.upAt.IsZero() {
+		upFor = time.Since(t.upAt)
+	}
 	t.lastExit = fmt.Sprint(ex.code)
 	t.cmd = nil
 	t.done = nil
@@ -366,8 +403,13 @@ func (m *Monitor) onExitLocked(t *tunnelRT, ex exitInfo) {
 		if tail != "" {
 			detail = " - " + tail
 		}
-		m.addEventLocked("alert", fmt.Sprintf("%s: exited after %ds (exit %d)%s", name, int(upFor.Seconds()), ex.code, detail))
+		m.addEventLocked("alert", fmt.Sprintf("%s: exited after %ds (exit %d)%s", name, int(ranFor.Seconds()), ex.code, detail))
 		setBackoffLocked(t)
+		if t.upAt.IsZero() && unreachable(tail) {
+			m.hostDownLocked(t)
+		} else {
+			m.hostReachedLocked(t) // it answered, so the others need not wait
+		}
 	}
 	if t.wanted {
 		t.state = "down"
@@ -376,20 +418,14 @@ func (m *Monitor) onExitLocked(t *tunnelRT, ex exitInfo) {
 	}
 }
 
-func setBackoffLocked(t *tunnelRT) {
-	delay := 5 * time.Second
-	if t.failures > 0 {
-		p := t.failures
-		if p > 4 {
-			p = 4
-		}
-		secs := 5 * (1 << p)
-		if secs > 60 {
-			secs = 60
-		}
-		delay = time.Duration(secs) * time.Second
+func setBackoffLocked(t *tunnelRT) { t.nextRetry = time.Now().Add(backoff(t.failures)) }
+
+// backoff is the wait before the next try: 5 s after a drop, then 10, 20, 40 and at most 60 s.
+func backoff(failures int) time.Duration {
+	if failures > 4 {
+		failures = 4
 	}
-	t.nextRetry = time.Now().Add(delay)
+	return min(time.Duration(5*(1<<max(failures, 0)))*time.Second, time.Minute)
 }
 
 func (m *Monitor) closeProxiesLocked(t *tunnelRT) {
@@ -426,6 +462,8 @@ func (m *Monitor) StartTunnel(id string) error {
 	t.wanted = true
 	t.failures = 0
 	t.nextRetry = time.Now()
+	t.hostDown = false // a start by hand gets its own try at once
+	m.forgetHostLocked(t.cfg.Host)
 	m.addEventLocked("info", t.cfg.Name+": start requested")
 	return nil
 }
@@ -488,6 +526,7 @@ func (m *Monitor) SaveTunnel(c TunnelConfig) (TunnelConfig, error) {
 			}
 		}
 	}
+	m.forgetHostLocked(c.Host)
 	t := m.findLocked(c.ID)
 	if t == nil {
 		t = m.newTunnelLocked(c)
@@ -498,6 +537,10 @@ func (m *Monitor) SaveTunnel(c TunnelConfig) (TunnelConfig, error) {
 		m.addEventLocked("info", c.Name+": tunnel changed")
 		if t.cmd != nil {
 			killLocked(t, true)
+		} else { // it may have a new host: do not wait for the old one
+			t.hostDown = false
+			t.failures = 0
+			t.nextRetry = time.Now()
 		}
 	}
 	if err := saveTunnels(m.tunnelsPath, m.configsLocked()); err != nil {

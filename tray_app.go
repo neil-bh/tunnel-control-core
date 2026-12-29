@@ -185,7 +185,7 @@ func (tm *trayMenu) update(snap monitor.Snapshot) {
 		ti := tm.tunnels[i]
 		for j, f := range t.Forwards {
 			if j < len(ti.fwds) {
-				ti.fwds[j].SetLabel(forwardLine(f))
+				ti.fwds[j].SetLabel(forwardLine(t, f))
 			}
 		}
 		ti.sub.SetLabel(fmt.Sprintf("%s  %s", t.Name, stateWord(t)))
@@ -260,7 +260,7 @@ func lastLine(t monitor.TunnelView) string {
 			continue
 		}
 		enabled++
-		if f.Listening && (f.Expect == "" || f.Rojo) {
+		if t.State == "up" && f.Listening && (f.Expect == "" || f.Rojo) {
 			healthy++
 		}
 	}
@@ -268,13 +268,17 @@ func lastLine(t monitor.TunnelView) string {
 }
 
 // forwardLine is one forward as a menu row: name, port, status, latency and traffic.
-func forwardLine(f monitor.ForwardView) string {
+func forwardLine(t monitor.TunnelView, f monitor.ForwardView) string {
 	status := "listening"
 	switch {
 	case f.Disabled:
 		status = "disabled"
 	case !f.Listening:
 		status = "not listening"
+	case t.State != "up":
+		status = "waiting for SSH"
+	case f.Expect != "" && f.Checked == "":
+		status = "checking"
 	case f.Expect != "" && f.Rojo && f.ExpectOK != nil && *f.ExpectOK:
 		status = "Rojo OK"
 	case f.Expect != "" && f.ExpectOK != nil && !*f.ExpectOK:

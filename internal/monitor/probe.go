@@ -5,7 +5,6 @@ import (
 	"net"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -78,28 +77,4 @@ func freePort() (int, error) {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port, nil
-}
-
-// configLocalForwards returns the local ports that `ssh -G host` would forward from the config.
-// Output lines look like: "localforward [127.0.0.1]:34873 [127.0.0.1]:34873".
-func configLocalForwards(sshExe, host string) []int {
-	out, err := exec.Command(sshExe, "-G", host).Output()
-	if err != nil {
-		return nil
-	}
-	var ports []int
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 2 || f[0] != "localforward" {
-			continue
-		}
-		listen := strings.Trim(f[1], "[]")
-		if i := strings.LastIndex(listen, ":"); i >= 0 {
-			listen = listen[i+1:]
-		}
-		if p, err := strconv.Atoi(listen); err == nil {
-			ports = append(ports, p)
-		}
-	}
-	return ports
 }
