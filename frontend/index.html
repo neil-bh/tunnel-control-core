@@ -423,7 +423,7 @@ function statePill(t) {
 // forwardHealth is the one-word state of a forward: ok, warn, bad or off. It colours the dot and the lane.
 function forwardHealth(t, f) {
   if (f.disabled || !t.wanted) return "off";
-  if (!f.listening) return "warn";
+  if (!f.listening || t.state !== "up" || (f.expect && !f.checked)) return "warn";
   if (!f.expect) return "ok";
   if (f.rojo && f.expectOk === true) return "ok";
   return "bad";
@@ -432,7 +432,9 @@ function forwardHealth(t, f) {
 function forwardStatus(t, f) {
   if (f.disabled) return pill("stopped", "Disabled");
   if (!f.listening) return t.wanted ? pill("warn", "Not listening") : pill("stopped", "Stopped");
+  if (t.wanted && t.state !== "up") return pill("warn", "Waiting for SSH");
   if (!f.expect) return pill("good", "Listening");
+  if (!f.checked) return pill("warn", "Checking");
   if (f.rojo && f.expectOk === true) return pill("good", `Rojo OK · ${f.project}`);
   if (f.rojo && f.expectOk === false) return pill("alert", `WRONG PROJECT: ${f.project}`);
   return pill("bad", "Rojo unreachable");

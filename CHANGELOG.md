@@ -5,6 +5,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions follow `VERSIO
 
 ## [Unreleased]
 
+### Fixed
+- No more blank console or Windows Terminal windows. Every try to connect ran a check of your ssh config
+  (`ssh -G`) without hiding it, so an unreachable server could leave hundreds of windows behind overnight. *Test
+  connection* had the same fault. A test now fails if any console program is started without being hidden.
+- A tunnel is shown and logged as up only once ssh has logged in and opened its forwards. Before, it was called up
+  three seconds after ssh started, even when the server never answered. Its forwards are checked from then on, and shown as "Waiting for SSH" until then.
+
+### Changed
+- When a server cannot be reached, one tunnel at a time tries it on behalf of all the tunnels that use it, at most
+  40 seconds apart. When it answers, the others connect at once.
+- Your ssh config is read again only when it changes, or when you start or edit a tunnel, not on every try.
+- ssh gives up on a server that accepts the connection but never answers after 30 seconds, unless your ssh config
+  sets its own `ConnectTimeout`.
+
 ### Docs
 - `docs/OVERLAY.md`: how to customise Tunnel Control with a private overlay on the core, and how to contribute to
   the core while keeping the overlay private. The README has a "Make it yours" section.

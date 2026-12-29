@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,13 +29,22 @@ func listenEcho(t *testing.T) (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
+// testPorts are the ports handed out so far: the system may offer a port again as soon as it is closed.
+var testPorts sync.Map
+
 func freeTestPort(t *testing.T) int {
 	t.Helper()
-	p, err := freePort()
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		p, err := freePort()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, used := testPorts.LoadOrStore(p, true); !used {
+			return p
+		}
 	}
-	return p
+	t.Fatal("no unused port")
+	return 0
 }
 
 func dialWithRetry(addr string) (net.Conn, error) {
